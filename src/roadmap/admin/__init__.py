@@ -88,6 +88,18 @@ async def require_internal_user(
         )
         raise HTTPException(status_code=401, detail="Invalid x-rh-identity header") from exc
 
+    if not isinstance(user, dict):
+        # identity.user comes from the header, so it need not be an object. A
+        # truthy non-object (a non-empty list, a string, a number) survives the
+        # "or {}" above and reaches .get() outside the try, raising
+        # AttributeError: the request used to return 500, and raise a Sentry
+        # event, rather than being turned away. This path only runs outside
+        # production now that the guard no longer keys off env_name.
+        log_audit_event(
+            ACTION_AUTHN, RESULT_FAILURE, level="warning", endpoint=endpoint, error_code=401, reason="invalid-identity"
+        )
+        raise HTTPException(status_code=401, detail="Invalid x-rh-identity header")
+
     if not user.get("is_internal", False):
         log_audit_event(
             ACTION_AUTHZ, RESULT_FAILURE, level="warning", endpoint=endpoint, error_code=403, reason="not-internal"

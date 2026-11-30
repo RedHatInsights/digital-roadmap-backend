@@ -41,14 +41,16 @@ def mock_get_org_ids(mocker):
     return mocker.patch("roadmap.admin.notifications.get_org_ids", new_callable=AsyncMock)
 
 
-@pytest.fixture()
-def _clowder_env_name(monkeypatch):
-    """Use a realistic Clowder environment name.
+@pytest.fixture(params=["stage", "perf"])
+def _non_prod_env_name(request, monkeypatch):
+    """Run the test under each non-production ENV_NAME app-interface sets.
 
-    Clowder environments are named "insights-prod", "insights-stage" and so
-    on, never the bare string "prod". The guard must not key off this value.
+    app-interface passes ENV_NAME per target: "stage" and "prod" in
+    data/services/insights/roadmap/deploy.yml, "perf" in deploy-perf.yml.
+    Ephemeral leaves it to bonfire. The guard must hold under every one of
+    them, which is the point of not reading the value at all.
     """
-    monkeypatch.setenv("ROADMAP_ENV_NAME", "insights-prod")
+    monkeypatch.setenv("ROADMAP_ENV_NAME", request.param)
     Settings.create.cache_clear()
     yield
     Settings.create.cache_clear()
@@ -146,18 +148,38 @@ class TestAdminAuthGuard:
 
         assert response.status_code == 202
 
+    @pytest.mark.parametrize("user", (["is_internal"], "is_internal", 1, True), ids=("list", "str", "int", "bool"))
+    def test_non_object_user_returns_401(self, client, identity_header_for, user):
+        """A truthy non-object identity.user is refused, not a 500.
 
-class TestAdminAuthGuardIgnoresEnvName:
-    """Regression: a realistic Clowder env name must not disable the guard.
+        The header is caller-supplied, so identity.user need not be an object.
+        A value like ["is_internal"] is truthy, so it used to reach .get() and
+        raise AttributeError out of the dependency.
+        """
+        response = client.post(
+            LIFECYCLE_CUSTOM_URL,
+            json={"org_ids": 1},
+            headers=identity_header_for({"org_id": "123", "type": "User", "user": user}),
+        )
 
-    The guard used to run only when env_name was exactly "prod", so deploying
-    with the Clowder environment name "insights-prod" left these routes --
-    which dispatch real email to every subscribed org -- open to any
-    unauthenticated caller.
+        assert response.status_code == 401
+        assert "Invalid x-rh-identity" in response.json()["detail"]
+
+
+class TestAdminAuthGuardOutsideProd:
+    """Regression: the guard must hold in the environments that skipped it.
+
+    The guard used to run only when env_name was exactly "prod". That matched
+    in production, so production was protected, but app-interface sets
+    ENV_NAME per target and stage, perf and ephemeral therefore skipped the
+    check entirely: routes that dispatch real email to every subscribed org
+    answered unauthenticated requests. The fix is not a better string to
+    compare against. An authorization decision should not read env_name at
+    all, where one app-interface edit can turn it off anywhere.
     """
 
     @pytest.fixture(autouse=True)
-    def _env(self, _clowder_env_name):
+    def _env(self, _non_prod_env_name):
         pass
 
     def test_no_identity_header_still_returns_401(self, anonymous_client):

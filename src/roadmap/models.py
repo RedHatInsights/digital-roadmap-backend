@@ -211,18 +211,18 @@ class PaginatedSystemsResponse(BaseModel):
     data: list[SystemInfo]
 
 
-#: Largest host_ids list a single request may carry.
-#:
-#: The console UI already splits its reads into batches before posting them:
-#: 5000 ids for the RHEL endpoint and 1000 for upcoming and app streams (see
-#: BATCH_SIZE in the frontend's relevant*Loader.ts). This cap sits at twice the
-#: largest of those, so every batch the UI sends today passes with headroom
-#: while a request is still bounded.
-#:
-#: Without a bound, one request could carry an arbitrarily long list. Each id
-#: becomes a parsed UUID and an element of a bound Postgres array, so the
-#: memory cost is set by the caller rather than by the service, on pods limited
-#: to a few GiB.
+# Largest host_ids list a single request may carry.
+#
+# The console UI already splits its reads into batches before posting them:
+# 5000 ids for the RHEL endpoint and 1000 for upcoming and app streams (see
+# BATCH_SIZE in the frontend's relevant*Loader.ts). This cap sits at twice the
+# largest of those, so every batch the UI sends today passes with headroom
+# while a request is still bounded.
+#
+# Without a bound, one request could carry an arbitrarily long list. Each id
+# becomes a parsed UUID and an element of a bound Postgres array, so the
+# memory cost is set by the caller rather than by the service, on pods limited
+# to a few GiB.
 MAX_HOST_IDS = 10_000
 
 

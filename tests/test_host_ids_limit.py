@@ -23,8 +23,8 @@ HOST_ID_ROUTES = (
     "/api/roadmap/v1/relevant/upcoming-changes/hosts",
 )
 
-#: Largest batch the console UI posts, from BATCH_SIZE in the frontend's
-#: relevantRhelLoader.ts. Upcoming and app streams use 1000.
+# Largest batch the console UI posts, from BATCH_SIZE in the frontend's
+# relevantRhelLoader.ts. Upcoming and app streams use 1000.
 FRONTEND_MAX_BATCH = 5_000
 
 

@@ -17,6 +17,21 @@ Set here:
     No part of this service is meant to be framed. Paired with the
     ``frame-ancestors`` directive below for browsers that prefer CSP.
 
+    Watch this one if Roadmap is ever embedded, which Insights on Premise may
+    want in order to work around a PatternFly version mismatch. Both of these
+    directives are only consulted when a browser loads a *document* into a
+    frame; neither is applied to a ``fetch`` or XHR response. A UI framed
+    anywhere can therefore keep calling this API, and what decides whether the
+    embedding works is the headers on the HTML document the frame loads, which
+    this service does not serve. The only framable documents here are the API
+    docs pages below.
+
+    If something here does need to be framed, the lever is ``frame-ancestors``
+    and not ``X-Frame-Options``: ``ALLOW-FROM`` is gone from current browsers,
+    leaving that header only ``DENY`` or ``SAMEORIGIN``. Naming the embedding
+    origin in ``frame-ancestors`` and dropping ``X-Frame-Options`` for that one
+    path is the change to make, rather than relaxing either header service-wide.
+
 ``Referrer-Policy: no-referrer``
     Request URLs carry query parameters. Nothing downstream needs to know
     which page a request came from.

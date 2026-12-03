@@ -160,12 +160,17 @@ def client_network(headers: t.Mapping[str, str], peer_ip: str | None = None) -> 
 
     Every value here is caller-supplied and none of it is verified.
 
-    ``peer_ip`` is ``request.client.host``, which is *not* the TCP peer. The
-    container runs uvicorn with ``--forwarded-allow-ips=*``, so its
-    ProxyHeadersMiddleware trusts any connecting host and overwrites
-    ``scope["client"]`` with the left-most ``X-Forwarded-For`` entry. Only a
-    request with no such header leaves the real peer in place. ``peer_ip``
-    therefore usually equals ``src_ip`` and is not independent of it -- see
+    ``peer_ip`` is ``request.client.host``, which is *not* the TCP peer.
+    Uvicorn's ProxyHeadersMiddleware may already have overwritten
+    ``scope["client"]`` from ``X-Forwarded-For``, and which entry it takes
+    depends on ``FORWARDED_ALLOW_IPS``, a deployment setting rather than a
+    build-time flag. At the image default of ``*`` every peer is trusted and
+    the left-most entry wins, so ``peer_ip`` usually equals ``src_ip`` and is
+    not independent of it. Narrowed to the router's address range, uvicorn
+    instead walks the list from the right and takes the first untrusted
+    entry, so ``peer_ip`` becomes the address the router actually saw and the
+    two fields diverge when the caller supplied its own header. Only a
+    request with no such header leaves the real peer in place. See
     ``docs/SECURITY_LOGGING.md`` §3 before using either as attribution.
 
     It is kept anyway: it is what the ASGI scope actually carried, and on a

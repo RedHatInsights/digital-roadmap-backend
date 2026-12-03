@@ -10,6 +10,10 @@ Release headings match this repository's tags (`YYYY-MM-DD.NN`).
 ### Added
 
 ### Changed
+#### Backend
+- [RHINENG-27433] Make the trusted proxy list a deployment setting,
+  `FORWARDED_ALLOW_IPS`, instead of a hardcoded uvicorn flag. The default is
+  unchanged at `*`; narrowing it per environment is an app-interface edit.
 
 ### Deprecated
 

@@ -118,12 +118,12 @@ objects:
               - name: ROADMAP_EGRESS_ENFORCE
                 value: ${ROADMAP_EGRESS_ENFORCE}
 
-              # Which peers uvicorn will accept X-Forwarded-For and
-              # True-Client-IP from. "*" trusts any peer that can reach the
-              # pod, so src_ip and peer_ip in the audit records are assertions
-              # rather than observed facts. Narrow this to the router's address
-              # range per environment to make them trustworthy at the
-              # application. See docs/SECURITY_LOGGING.md.
+              # Which peers uvicorn believes when it rewrites the client
+              # address from X-Forwarded-For. "*" trusts any peer that can
+              # reach the pod. Narrowing this to the router's address range
+              # fixes peer_ip; it does not make src_ip trustworthy, because
+              # client_network() reads the forwarding headers directly.
+              # See docs/SECURITY_LOGGING.md.
               - name: FORWARDED_ALLOW_IPS
                 value: ${FORWARDED_ALLOW_IPS}
 
@@ -376,10 +376,19 @@ parameters:
   # per environment in app-interface to the OpenShift router's address range;
   # addresses and CIDR blocks are both accepted, comma separated.
   #
-  # Keep this parameter, and keep it set to a usable value. Anything uvicorn
-  # cannot parse as an address list -- an empty string included -- means no
-  # peer is trusted, the router's forwarded headers are ignored, and the
-  # recorded client address stops reflecting the caller.
+  # Keep this parameter, and keep it set to a value that actually covers the
+  # router. Entries uvicorn cannot read as an address or CIDR block are kept
+  # as literals that no IP will ever match, so a typo, a range that misses the
+  # router, or an empty string all land in the same place: no peer is trusted.
+  # Two things break when that happens.
+  #
+  #   peer_ip stops being the caller and stays the router's own address.
+  #   src_ip is unaffected, because client_network() reads X-Forwarded-For and
+  #   True-Client-IP from the request itself rather than from uvicorn.
+  #
+  #   The same list gates X-Forwarded-Proto, so the request scheme stays http.
+  #   Redirects built from it, such as FastAPI's trailing-slash 307s, then
+  #   point at http:// URLs.
   - name: FORWARDED_ALLOW_IPS
     value: "*"
 

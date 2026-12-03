@@ -100,7 +100,9 @@ async def require_internal_user(
         )
         raise HTTPException(status_code=401, detail="Invalid x-rh-identity header")
 
-    if not user.get("is_internal", False):
+    # Require a real boolean True. A JSON string like "False" is truthy, so a
+    # falsiness check would admit it.
+    if user.get("is_internal") is not True:
         log_audit_event(
             ACTION_AUTHZ, RESULT_FAILURE, level="warning", endpoint=endpoint, error_code=403, reason="not-internal"
         )

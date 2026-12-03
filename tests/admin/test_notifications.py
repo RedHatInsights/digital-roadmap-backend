@@ -165,6 +165,33 @@ class TestAdminAuthGuard:
         assert response.status_code == 401
         assert "Invalid x-rh-identity" in response.json()["detail"]
 
+    @pytest.mark.parametrize(
+        "is_internal",
+        ("False", "false", "no", 1, ["internal"], {"internal": True}),
+        ids=("str-False", "str-false", "str-no", "int", "list", "dict"),
+    )
+    def test_truthy_non_boolean_is_internal_returns_403(self, client, identity_header_for, is_internal):
+        """Only a real boolean True grants access.
+
+        is_internal comes from the caller-supplied header, so it need not be a
+        boolean. bool("False") is True, so a falsiness check on the raw value
+        would let a string through.
+        """
+        response = client.post(
+            LIFECYCLE_CUSTOM_URL,
+            json={"org_ids": 1},
+            headers=identity_header_for(
+                {
+                    "org_id": "123",
+                    "type": "User",
+                    "user": {"is_internal": is_internal, "username": "test@redhat.com"},
+                }
+            ),
+        )
+
+        assert response.status_code == 403
+        assert "restricted to internal users" in response.json()["detail"]
+
 
 class TestAdminAuthGuardOutsideProd:
     """Regression: the guard must hold in the environments that skipped it.

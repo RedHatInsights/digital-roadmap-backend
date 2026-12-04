@@ -127,6 +127,15 @@ objects:
               - name: FORWARDED_ALLOW_IPS
                 value: ${FORWARDED_ALLOW_IPS}
 
+              # Guards the /admin notification triggers, which publish to the
+              # notifications topic. The previous guard compared ENV_NAME to
+              # the literal string "prod", so it ran in production but not in
+              # stage, perf or ephemeral, leaving those routes unauthenticated.
+              # See the ADMIN_AUTH_REQUIRED parameter below for where it is
+              # turned off and why.
+              - name: ROADMAP_ADMIN_AUTH_REQUIRED
+                value: ${ADMIN_AUTH_REQUIRED}
+
               # Kessel / RBAC v2 authorization. Off by default; set the
               # KESSEL_ENABLED parameter to "true" per environment to use the
               # Kessel gRPC Inventory API instead of the legacy RBAC v1 path.
@@ -313,6 +322,20 @@ parameters:
 
   - name: ENV_NAME
     required: true
+
+  # Whether /admin requires an internal-user identity header.
+  #
+  # Stage is the expected exception and sets this to "false" in app-interface:
+  # there are no internal accounts on stage, and stage is where notification
+  # email is tested, so the check would block the testing it exists to
+  # protect. That leaves stage as it already was under the old env_name guard,
+  # but as a deliberate line rather than a side effect of the environment's
+  # name. Ephemeral and local runs may do the same.
+  #
+  # Never set it to "false" in prod, where these routes dispatch real email to
+  # every subscribed org.
+  - name: ADMIN_AUTH_REQUIRED
+    value: "true"
 
   - name: MIN_REPLICAS
     description: Replica count for backend service

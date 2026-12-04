@@ -41,10 +41,25 @@ def mock_get_org_ids(mocker):
     return mocker.patch("roadmap.admin.notifications.get_org_ids", new_callable=AsyncMock)
 
 
+@pytest.fixture(params=["stage", "perf"])
+def _non_prod_env_name(request, monkeypatch):
+    """Run the test under each non-production ENV_NAME app-interface sets.
+
+    app-interface passes ENV_NAME per target: "stage" and "prod" in
+    data/services/insights/roadmap/deploy.yml, "perf" in deploy-perf.yml.
+    Ephemeral leaves it to bonfire. The guard must hold under every one of
+    them, which is the point of not reading the value at all.
+    """
+    monkeypatch.setenv("ROADMAP_ENV_NAME", request.param)
+    Settings.create.cache_clear()
+    yield
+    Settings.create.cache_clear()
+
+
 @pytest.fixture()
-def _force_prod(monkeypatch):
-    """Set env_name to 'prod' so the auth guard is active."""
-    monkeypatch.setenv("ROADMAP_ENV_NAME", "prod")
+def _auth_disabled(monkeypatch):
+    """Explicitly turn the admin auth guard off."""
+    monkeypatch.setenv("ROADMAP_ADMIN_AUTH_REQUIRED", "false")
     Settings.create.cache_clear()
     yield
     Settings.create.cache_clear()
@@ -90,15 +105,15 @@ def endpoints(request, mock_lifecycle_send, mock_roadmap_send):
 # -- Auth guard (router-level, tested once with lifecycle endpoints) -----------
 
 
-class TestAdminAuthGuardProd:
-    """In prod, the is_internal check must block unauthenticated and external callers."""
+class TestAdminAuthGuard:
+    """The is_internal check must block unauthenticated and external callers.
 
-    @pytest.fixture(autouse=True)
-    def _prod(self, _force_prod):
-        pass
+    No environment fixture here on purpose: the guard is on by default and
+    must not depend on the value of env_name.
+    """
 
-    def test_no_identity_header_returns_401(self, client):
-        response = client.post(LIFECYCLE_CUSTOM_URL, json={"org_ids": 1})
+    def test_no_identity_header_returns_401(self, anonymous_client):
+        response = anonymous_client.post(LIFECYCLE_CUSTOM_URL, json={"org_ids": 1})
 
         assert response.status_code == 401
         assert "Missing x-rh-identity" in response.json()["detail"]
@@ -133,16 +148,106 @@ class TestAdminAuthGuardProd:
 
         assert response.status_code == 202
 
+    @pytest.mark.parametrize("user", (["is_internal"], "is_internal", 1, True), ids=("list", "str", "int", "bool"))
+    def test_non_object_user_returns_401(self, client, identity_header_for, user):
+        """A truthy non-object identity.user is refused, not a 500.
 
-class TestAdminAuthGuardStage:
-    """In stage (default), the auth guard is bypassed."""
+        The header is caller-supplied, so identity.user need not be an object.
+        A value like ["is_internal"] is truthy, so it used to reach .get() and
+        raise AttributeError out of the dependency.
+        """
+        response = client.post(
+            LIFECYCLE_CUSTOM_URL,
+            json={"org_ids": 1},
+            headers=identity_header_for({"org_id": "123", "type": "User", "user": user}),
+        )
 
-    def test_no_header_allowed_in_stage(self, client):
-        response = client.post(LIFECYCLE_CUSTOM_URL, json={"org_ids": 1})
+        assert response.status_code == 401
+        assert "Invalid x-rh-identity" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
+        "is_internal",
+        ("False", "false", "no", 1, ["internal"], {"internal": True}),
+        ids=("str-False", "str-false", "str-no", "int", "list", "dict"),
+    )
+    def test_truthy_non_boolean_is_internal_returns_403(self, client, identity_header_for, is_internal):
+        """Only a real boolean True grants access.
+
+        is_internal comes from the caller-supplied header, so it need not be a
+        boolean. bool("False") is True, so a falsiness check on the raw value
+        would let a string through.
+        """
+        response = client.post(
+            LIFECYCLE_CUSTOM_URL,
+            json={"org_ids": 1},
+            headers=identity_header_for(
+                {
+                    "org_id": "123",
+                    "type": "User",
+                    "user": {"is_internal": is_internal, "username": "test@redhat.com"},
+                }
+            ),
+        )
+
+        assert response.status_code == 403
+        assert "restricted to internal users" in response.json()["detail"]
+
+
+class TestAdminAuthGuardOutsideProd:
+    """Regression: the guard must hold in the environments that skipped it.
+
+    The guard used to run only when env_name was exactly "prod". That matched
+    in production, so production was protected, but app-interface sets
+    ENV_NAME per target and stage, perf and ephemeral therefore skipped the
+    check entirely: routes that dispatch real email to every subscribed org
+    answered unauthenticated requests. The fix is not a better string to
+    compare against. An authorization decision should not read env_name at
+    all, where one app-interface edit can turn it off anywhere.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _env(self, _non_prod_env_name):
+        pass
+
+    def test_no_identity_header_still_returns_401(self, anonymous_client):
+        response = anonymous_client.post(LIFECYCLE_CUSTOM_URL, json={"org_ids": 1})
+
+        assert response.status_code == 401
+
+    def test_external_user_still_returns_403(self, client, external_headers):
+        response = client.post(
+            LIFECYCLE_CUSTOM_URL,
+            json={"org_ids": 1},
+            headers=external_headers,
+        )
+
+        assert response.status_code == 403
+
+    def test_broadcast_trigger_is_not_dispatched(self, anonymous_client, mock_lifecycle_send):
+        """The unauthenticated mass-email path must never reach the sender."""
+        response = anonymous_client.post(
+            LIFECYCLE_ALL_URL,
+            params={"dryrun": "false"},
+            json={"confirm_all": True},
+        )
+
+        assert response.status_code == 401
+        mock_lifecycle_send.assert_not_awaited()
+
+
+class TestAdminAuthGuardExplicitlyDisabled:
+    """Turning the guard off is possible, but only as a deliberate setting."""
+
+    @pytest.fixture(autouse=True)
+    def _disabled(self, _auth_disabled):
+        pass
+
+    def test_no_header_allowed_when_disabled(self, anonymous_client):
+        response = anonymous_client.post(LIFECYCLE_CUSTOM_URL, json={"org_ids": 1})
 
         assert response.status_code == 202
 
-    def test_external_user_allowed_in_stage(self, client, external_headers):
+    def test_external_user_allowed_when_disabled(self, client, external_headers):
         response = client.post(
             LIFECYCLE_CUSTOM_URL,
             json={"org_ids": 1},

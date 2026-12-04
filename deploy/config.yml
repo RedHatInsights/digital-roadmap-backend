@@ -118,6 +118,15 @@ objects:
               - name: ROADMAP_EGRESS_ENFORCE
                 value: ${ROADMAP_EGRESS_ENFORCE}
 
+              # Which peers uvicorn believes when it rewrites the client
+              # address from X-Forwarded-For. "*" trusts any peer that can
+              # reach the pod. Narrowing this to the router's address range
+              # fixes peer_ip; it does not make src_ip trustworthy, because
+              # client_network() reads the forwarding headers directly.
+              # See docs/SECURITY_LOGGING.md.
+              - name: FORWARDED_ALLOW_IPS
+                value: ${FORWARDED_ALLOW_IPS}
+
               # Kessel / RBAC v2 authorization. Off by default; set the
               # KESSEL_ENABLED parameter to "true" per environment to use the
               # Kessel gRPC Inventory API instead of the legacy RBAC v1 path.
@@ -362,6 +371,27 @@ parameters:
   # only whether an unlisted destination is blocked.
   - name: ROADMAP_EGRESS_ENFORCE
     value: "false"
+
+  # Peers whose X-Forwarded-For uvicorn will believe when setting the client
+  # address. "*" preserves the behaviour the hardcoded uvicorn flag had. Set it
+  # per environment in app-interface to the OpenShift router's address range;
+  # addresses and CIDR blocks are both accepted, comma separated.
+  #
+  # Keep this parameter, and keep it set to a value that actually covers the
+  # router. Entries uvicorn cannot read as an address or CIDR block are kept
+  # as literals that no IP will ever match, so a typo, a range that misses the
+  # router, or an empty string all land in the same place: no peer is trusted.
+  # Two things break when that happens.
+  #
+  #   peer_ip stops being the caller and stays the router's own address.
+  #   src_ip is unaffected, because client_network() reads X-Forwarded-For and
+  #   True-Client-IP from the request itself rather than from uvicorn.
+  #
+  #   The same list gates X-Forwarded-Proto, so the request scheme stays http.
+  #   Redirects built from it, such as FastAPI's trailing-slash 307s, then
+  #   point at http:// URLs.
+  - name: FORWARDED_ALLOW_IPS
+    value: "*"
 
   - name: NOTIFICATOR_SCHEDULE
     value: "0 6 1 * *"

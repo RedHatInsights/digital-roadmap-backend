@@ -119,37 +119,74 @@ These are the join keys to the edge, load balancer and 3scale logs for the same 
 | `src_ip` | **The user's IP address, as reported by the request headers.** Taken from `true-client-ip` when present, else the left-most entry of `x-forwarded-for`, else the peer address. **Not verified** — see the caveat below. |
 | `true_client_ip` | Akamai `True-Client-IP` header, verbatim. |
 | `x_forwarded_for` | `X-Forwarded-For` header, verbatim — the full hop list. |
-| `peer_ip` | `request.client.host`. **Not the TCP peer and not the router.** Uvicorn runs with `--forwarded-allow-ips=*`, so its proxy-headers middleware overwrites the client address with the left-most `X-Forwarded-For` entry — the same value `src_ip` usually holds, from the same caller-supplied header. Only when no `X-Forwarded-For` is present does this fall back to the real peer. Do not use it as independent corroboration of `src_ip`. |
+| `peer_ip` | `request.client.host`. **Not the TCP peer and not the router** while `FORWARDED_ALLOW_IPS` trusts the connecting peer. Uvicorn's proxy-headers middleware then overwrites the client address from `X-Forwarded-For`, taking the left-most entry at the deployed default of `*` — usually the same value `src_ip` holds, from the same caller-supplied header. If the list does not cover the connecting peer, uvicorn rewrites nothing and this stays the TCP peer, the router, even when `X-Forwarded-For` is present. Do not use it as independent corroboration of `src_ip`; see the caveat below. |
 | `edge_request_id` | Akamai/edge request identifier (`x-rh-edge-request-id`). Joins this event to the edge logs. |
 | `user_agent` | Caller's `User-Agent`. |
 
 > `src_ip` is the field to use for "where did this user come from".
 
 > **`src_ip` is an assertion, not a verified fact.** It is derived entirely from request
-> headers, and the container runs uvicorn with `--forwarded-allow-ips=*`, so the
-> application accepts `X-Forwarded-For` and `True-Client-IP` from any peer that can
-> reach it rather than from a trusted proxy list. A caller able to reach the pod
-> directly can therefore set `src_ip` to any value.
+> headers. `client_network()` reads `True-Client-IP` and `X-Forwarded-For` straight
+> from the request, with no trusted-peer check of its own — `FORWARDED_ALLOW_IPS`
+> governs uvicorn, not this code, and uvicorn never looks at `True-Client-IP` at all.
+> A caller able to reach the pod directly can therefore set `src_ip` to any value, and
+> narrowing the trusted peer list does not change that — see below.
 >
 > In practice the edge and the namespace network policy are what make the value
 > trustworthy: ingress is restricted to the gateway namespaces, and the edge overwrites
 > these headers. The field is only as good as that, and the guarantee lives outside this
 > application. **Do not treat `src_ip` as verified attribution in an investigation
 > without confirming the ingress path for the request in question** — join to
-> `edge_request_id` and the edge logs, which are produced by something the caller cannot
-> set.
+> `edge_request_id` and the edge logs. The edge logs are what the caller cannot write;
+> the identifier itself is a header like any other, as set out below.
 >
-> **`peer_ip` is not a second opinion.** It is `request.client.host`, and
-> `--forwarded-allow-ips=*` means uvicorn has already overwritten that with the
-> left-most `X-Forwarded-For` entry before the application sees it. On a request
-> carrying that header, `src_ip` and `peer_ip` are the same caller-supplied value
-> reached by two routes. Two fields agreeing is not corroboration when both derive from
-> the same header.
+> **`peer_ip` is not a second opinion while the list stays `*`.** It is
+> `request.client.host`, and a trust list of `*` means uvicorn has already overwritten
+> that with the left-most `X-Forwarded-For` entry before the application sees it. On a
+> request carrying that header, `src_ip` and `peer_ip` are normally the same
+> caller-supplied value reached by two routes, differing only when `True-Client-IP` is
+> present and disagrees with the left-most `X-Forwarded-For` entry. Two fields agreeing
+> is not corroboration when both derive from caller-supplied headers.
 >
-> Restricting `--forwarded-allow-ips` to the router's address range is what would make
-> these fields trustworthy at the application. That is a deployment change, tracked
-> separately; this note exists so nobody reads the records as stronger than they are in
-> the meantime.
+> The trusted peer list is now a deployment setting rather than a rebuild:
+> `FORWARDED_ALLOW_IPS` on the deployment, exposed as the `FORWARDED_ALLOW_IPS`
+> template parameter, accepting addresses or CIDR blocks. It still defaults to `*`.
+>
+> **Narrowing it does not make `src_ip` trustworthy.** Uvicorn uses the list only to
+> decide whether to rewrite `scope["client"]` from `X-Forwarded-For`. It does not strip
+> or alter the headers themselves, and `client_network()` reads `true-client-ip` and
+> `x-forwarded-for` straight from the request. Any peer that can reach the pod can
+> still set `src_ip` to whatever it likes, whatever the list says. What narrowing fixes
+> is `peer_ip`, and the value `src_ip` falls back to when the caller sends no
+> forwarding header at all.
+>
+> Concretely, `peer_ip` changes meaning. Uvicorn stops taking the left-most
+> `X-Forwarded-For` entry and instead walks the list from the right until it finds an
+> entry outside the trust list, so `peer_ip` becomes the address the router actually
+> saw. `peer_ip` and `src_ip` then start to differ, which makes the pair worth
+> comparing rather than redundant. Treat a mismatch as something to investigate, not
+> as proof of a forged header: the two are read by different code from different
+> headers, so a legitimate multi-hop path diverges too, for instance when
+> `True-Client-IP` names the end user while the right-most untrusted `X-Forwarded-For`
+> entry names an intermediate proxy. Confirm against the edge logs before concluding
+> the caller supplied its own forwarding header.
+>
+> What makes `src_ip` trustworthy is upstream: the edge overwriting the headers, and
+> the namespace network policy restricting who can reach the pod. Neither is in this
+> application.
+>
+> **`edge_request_id` is not an exception to that.** It is `x-rh-edge-request-id` read
+> straight from the request, so a peer that can reach the pod can set it too. It is the
+> most useful field for attribution because it joins to the edge logs — but the join is
+> the evidence, not the value. Confirm the identifier appears in the edge logs for the
+> same request before relying on it; an identifier with no match upstream is a claim,
+> not a corroboration.
+>
+> Three states worth distinguishing, because two of them look like "off": an **absent**
+> variable selects uvicorn's `127.0.0.1,::1` default, an **empty** value trusts no peer
+> at all including the router, and `*` trusts every peer. The image sets `*` in the
+> Containerfile, so the absent case needs the variable unset on the deployment *and* in
+> the image.
 
 ### Security event fields
 

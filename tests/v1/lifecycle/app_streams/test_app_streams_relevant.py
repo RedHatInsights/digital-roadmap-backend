@@ -459,8 +459,11 @@ def test_relevant_app_stream_not_installed_status():
     assert app_stream.related is True
 
 
-def test_relevant_app_stream_with_systems_not_marked_as_not_installed():
+def test_relevant_app_stream_with_systems_not_marked_as_not_installed(mocker):
     """Check that app streams with count > 0 are NOT marked as 'Not installed'."""
+
+    mock_date = mocker.patch("roadmap.v1.lifecycle.app_streams.date", wraps=date)
+    mock_date.today.return_value = date(2026, 5, 31)
 
     app_stream = RelevantAppStream(
         name="postgresql",

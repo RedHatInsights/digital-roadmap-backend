@@ -75,14 +75,15 @@ def test_relevant_app_streams_for_all_hosts_matches_v1(api_prefix, client, read_
     data = scoped_body["data"]
     meta = scoped_body["meta"]
 
-    assert meta["count"] == 29, "Incorrect number of items in response. Did the fixture data change?"
-    assert meta["total"] == 226, "Incorrect number of hosts in response. Did the fixture data change?"
+    assert meta["count"] == 30, "Incorrect number of items in response. Did the fixture data change?"
+    assert meta["total"] == 227, "Incorrect number of hosts in response. Did the fixture data change?"
     assert meta == unscoped_body["meta"]
 
     display_names = {item["display_name"] for item in data}
     names = {item["name"] for item in data}
     assert display_names.issuperset(["PostgreSQL 15", "PostgreSQL 16", "Apache HTTPD 2.4", "MySQL 8.0"])
     assert names.issuperset(["Python 3.11", "python36", "MySQL 8.0", "nginx", "nodejs"])
+    assert any(item["display_name"] == "GCC Toolset 12" and item["os_major"] == 8 for item in data)
     assert not any(item["rolling"] for item in data), "Rolling app streams should not be in the response"
     assert all(len(set(item["systems"])) == len(item["systems"]) for item in data)
     assert all(set(item["systems"]) == {detail["id"] for detail in item["systems_detail"]} for item in data)

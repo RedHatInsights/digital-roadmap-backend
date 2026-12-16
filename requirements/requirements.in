@@ -8,6 +8,6 @@ kessel-sdk[auth]
 prometheus-fastapi-instrumentator
 psycopg[c]
 pydantic-settings
-sentry-sdk
+sentry-sdk<3  # 3.x needs GlitchTip >= 7.0.1 and data_collection config
 sqlalchemy
 structlog

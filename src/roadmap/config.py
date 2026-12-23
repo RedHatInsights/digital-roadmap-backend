@@ -59,6 +59,21 @@ class Settings(BaseSettings):
     # off anywhere; disabling it is now an explicit, deliberate act.
     admin_auth_required: bool = True
 
+    # Insights on Premises authorization. There is no RBAC service on-prem and
+    # no Kessel, so neither of the two paths below can answer. When this is
+    # True, authorization is the organization from the identity header, which
+    # decode_header already requires, narrowed by the scope tags the Satellite
+    # API forwarder appends. See get_allowed_host_groups and roadmap.tags.
+    #
+    # This is not a bypass. It selects a different authorization source, and
+    # the org and tag filters still apply to every query. It does rely on a
+    # deployment where the backend is reachable only through the IoP gateway,
+    # because the gateway is what mints the identity header the backend then
+    # trusts. In the shipped deployment the container is on an internal podman
+    # network and publishes no port. Do not enable this anywhere the backend
+    # can be reached directly.
+    iop_enabled: bool = False
+
     # Kessel / RBAC v2 authorization. When kessel_enabled is False (the default),
     # host authorization uses the legacy RBAC v1 /access/ path. When True, host
     # groups are determined via the Kessel gRPC Inventory API instead.
@@ -70,6 +85,18 @@ class Settings(BaseSettings):
     kessel_auth_client_secret: SecretStr = SecretStr("")
     kessel_auth_oidc_issuer: str = ""
     kessel_principal_domain: str = "redhat"
+
+    @model_validator(mode="after")
+    def _one_authorization_source(self) -> "Settings":
+        """Reject a configuration that names two authorization sources.
+
+        Picking one silently would mean the deployment believes it is enforcing
+        something it is not.
+        """
+        if self.iop_enabled and self.kessel_enabled:
+            raise ValueError("iop_enabled and kessel_enabled are mutually exclusive")
+
+        return self
 
     @model_validator(mode="after")
     def _no_bearer_over_plaintext(self) -> "Settings":

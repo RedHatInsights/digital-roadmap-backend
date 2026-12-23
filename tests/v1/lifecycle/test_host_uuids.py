@@ -218,6 +218,7 @@ async def test_query_accessible_host_uuids_database_error(caplog):
                 session=session,
                 settings=Settings(dev=False),
                 host_groups=set(),
+                scope_tags=[],
             )
         )
 

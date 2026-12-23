@@ -463,9 +463,16 @@ _UNGROUPED_OR_GROUPED_FILTER = """
 # scopes an on-premise caller to their own hosts. See roadmap.tags.
 #
 # Containment matches the nested shape stored in hbi.hosts.tags, and a host
-# matching any one of the tags passes, which is how host-based inventory ORs
-# its own tag filters. The tags stay a single bound text[] (:tags); they are
-# never written into the SQL.
+# matching any one of the tags passes. Host-based inventory is not quite that:
+# its _tags_filter groups by (namespace, key), ORs within a group and ANDs
+# across groups. The two agree for the one scope tag the forwarder sends, and
+# they agree for several values of that one key, which is the case that would
+# arise if it ever sent more than one. They differ only for tags with distinct
+# keys, which this parameter does not carry. OR is also the safer of the two
+# to be wrong in: AND would silently return nothing rather than too much.
+#
+# The tags stay a single bound text[] (:tags); they are never written into
+# the SQL.
 #
 # hbi.hosts has no index on tags, unlike groups which has idx_hosts_groups_gin.
 # That costs less than it sounds like. Measured on a 6.21 box, the plan is a
@@ -647,8 +654,19 @@ async def get_scope_tags(
     the read is scoped to the organization and nothing finer, which is worth
     recording: it is the difference between the model working and the
     forwarder not sending what it should.
+
+    The tags are parsed before that is decided. A caller sending `?tags=` is
+    not filtering, but the parameter is present, so testing the raw list would
+    report a scope the read does not actually have and skip the record above.
+    What matters is whether any tag survives parsing, not whether the
+    parameter was sent.
     """
-    if not tags:
+    try:
+        parsed = parse_tags(tags or ())
+    except InvalidTagError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from None
+
+    if not parsed:
         if settings.iop_enabled:
             log_audit_event(
                 ACTION_AUTHZ,
@@ -661,10 +679,7 @@ async def get_scope_tags(
 
         return []
 
-    try:
-        return nested_tags(parse_tags(tags))
-    except InvalidTagError as err:
-        raise HTTPException(status_code=400, detail=str(err)) from None
+    return nested_tags(parsed)
 
 
 def host_inventory_query(include_packages: bool = True) -> t.Callable[..., AsyncGenerator[AsyncResult[t.Any]]]:

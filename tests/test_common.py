@@ -43,6 +43,7 @@ async def base_args():
         "session": session,
         "settings": settings,
         "host_groups": [],
+        "scope_tags": [],
     }
 
 

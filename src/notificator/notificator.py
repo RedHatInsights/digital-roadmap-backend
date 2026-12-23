@@ -90,6 +90,7 @@ class Notificator:
                 session=session,
                 settings=self.settings,
                 host_groups=set(),  # unrestricted access, response for org_id can be requested
+                scope_tags=[],  # cloud-only batch job, never runs under IoP, so never scoped
             ):
                 relevant_appstreams = await systems_by_app_stream(
                     org_id=str(self.org_id),
@@ -160,6 +161,7 @@ class Notificator:
                 session=session,
                 settings=self.settings,
                 host_groups=set(),
+                scope_tags=[],  # cloud-only batch job, never runs under IoP, so never scoped
             ):
                 relevant_systems = await get_relevant_systems(
                     org_id=str(self.org_id),
@@ -232,6 +234,7 @@ class Notificator:
                 session=session,
                 settings=self.settings,
                 host_groups=set(),
+                scope_tags=[],  # cloud-only batch job, never runs under IoP, so never scoped
             ):
                 async for system in result.yield_per(2_000).mappings():
                     system_count += 1

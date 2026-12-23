@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from roadmap.common import decode_header
 from roadmap.common import get_allowed_host_groups
+from roadmap.common import get_scope_tags
 from roadmap.common import log_database_error
 from roadmap.common import query_host_inventory_by_ids
 from roadmap.config import Settings
@@ -35,6 +36,7 @@ async def get_relevant_rhel_for_hosts(
     session: t.Annotated[AsyncSession, Depends(get_db)],
     settings: t.Annotated[Settings, Depends(Settings.create)],
     host_groups: t.Annotated[set[str | None], Depends(get_allowed_host_groups)],
+    scope_tags: t.Annotated[list[str], Depends(get_scope_tags)],
     related: bool = False,
 ):
     """Return RHEL lifecycle data for the given hosts.
@@ -63,6 +65,7 @@ async def get_relevant_rhel_for_hosts(
         settings=settings,
         host_groups=host_groups,
         host_ids=body.host_ids,
+        tags=scope_tags,
         include_packages=False,
     )
     try:

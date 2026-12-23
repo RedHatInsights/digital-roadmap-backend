@@ -48,6 +48,7 @@ async def read_inventory(session):
         session=session,
         settings=Settings(),
         host_groups=set(),
+        scope_tags=[],
     )
     results = [result async for result in generator]
 
@@ -97,6 +98,7 @@ class TestDataAccessEvent:
             session=FakeSession(),
             settings=Settings(),
             host_groups=set(),
+            scope_tags=[],
         )
         await anext(generator)
         with pytest.raises(Exception):

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from roadmap.common import decode_header
 from roadmap.common import get_allowed_host_groups
+from roadmap.common import get_scope_tags
 from roadmap.common import query_host_inventory
 from roadmap.common import query_rhel_systems
 from roadmap.config import Settings
@@ -62,6 +63,7 @@ async def get_rhel_systems_v2(
     session: t.Annotated[AsyncSession, Depends(get_db)],
     settings: t.Annotated[Settings, Depends(Settings.create)],
     host_groups: t.Annotated[set[str | None], Depends(get_allowed_host_groups)],
+    scope_tags: t.Annotated[list[str], Depends(get_scope_tags)],
     lifecycle_type: LifecycleType = LifecycleType.mainline,
     offset: t.Annotated[int, Query(ge=0)] = 0,
     limit: t.Annotated[int, Query(ge=1, le=100)] = 10,
@@ -79,6 +81,7 @@ async def get_rhel_systems_v2(
         host_groups=host_groups,
         major=major,
         minor=minor,
+        tags=scope_tags,
         lifecycle_type=lifecycle_type,
         offset=offset,
         limit=limit,

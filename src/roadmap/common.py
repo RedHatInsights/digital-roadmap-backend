@@ -44,6 +44,9 @@ from roadmap.models import LifecycleType
 from roadmap.models import Meta
 from roadmap.models import PaginatedSystemsResponse
 from roadmap.models import SystemInfo
+from roadmap.tags import InvalidTagError
+from roadmap.tags import nested_tags
+from roadmap.tags import parse_tags
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -417,6 +420,28 @@ _UNGROUPED_OR_GROUPED_FILTER = """
                 WHERE group_obj->>'id' = ANY(:host_groups)))
 """
 
+# Limits the read to hosts carrying one of the caller's scope tags. On-premise
+# deployments have no RBAC service; foreman_rh_cloud tags the hosts a user may
+# see and forwards the same tag as a query parameter, so honouring this is what
+# scopes an on-premise caller to their own hosts. See roadmap.tags.
+#
+# Containment matches the nested shape stored in hbi.hosts.tags, and a host
+# matching any one of the tags passes, which is how host-based inventory ORs
+# its own tag filters. The tags stay a single bound text[] (:tags); they are
+# never written into the SQL.
+#
+# hbi.hosts has no index on tags, unlike groups which has idx_hosts_groups_gin.
+# That costs less than it sounds like. Measured on a 6.21 box, the plan is a
+# nested loop semi join whose outer side is an index scan on org_id, so
+# containment is only evaluated against one org's hosts, not the whole table.
+# A GIN index on tags is the fix if a single org ever gets large enough for
+# that to matter.
+_TAGS_FILTER = """
+     AND EXISTS (
+        SELECT 1 FROM unnest(CAST(:tags AS text[])) AS scope_tag(tag)
+            WHERE h.tags @> scope_tag.tag::jsonb)
+"""
+
 # Restricts the inventory read to an explicit set of host ids. The ids stay a
 # single bound uuid array (:host_ids); they are never written into the SQL.
 # An empty array matches no rows. This narrows the group filter. It does not
@@ -463,12 +488,27 @@ def _host_groups_filter(host_groups: t.Collection[str | None]) -> str:
     return _UNGROUPED_FILTER
 
 
+def _tags_filter(tags: t.Collection[str]) -> str:
+    """Return the SQL fragment that limits hosts to the caller's scope tags.
+
+    An empty collection adds no filter. That is not a decision this function
+    makes: on a hosted deployment there are no scope tags and RBAC has already
+    restricted the read, and on-premise an absent tag means the forwarder did
+    not send one. See get_scope_tags.
+    """
+    if not tags:
+        return ""
+
+    return _TAGS_FILTER
+
+
 def _build_host_inventory_query(
     major: int | None = None,
     minor: int | None = None,
     host_groups: t.Collection[str | None] = (),
     include_packages: bool = True,
     host_ids: t.Collection[UUID] | None = None,
+    tags: t.Collection[str] = (),
 ) -> str:
     """Select the SQL used to read this org's hosts from the Hosts database.
 
@@ -495,20 +535,24 @@ def _build_host_inventory_query(
     # Same group rules as the id-only query. See _host_groups_filter.
     statements.append(_host_groups_filter(host_groups))
 
+    # Narrows further; never widens. A caller restricted by both groups and
+    # tags has to satisfy both.
+    statements.append(_tags_filter(tags))
+
     if host_ids is not None:
         statements.append(_HOST_IDS_FILTER)
 
     return "".join(statements)
 
 
-def _build_host_uuids_query(host_groups: t.Collection[str | None] = ()) -> str:
+def _build_host_uuids_query(host_groups: t.Collection[str | None] = (), tags: t.Collection[str] = ()) -> str:
     """Select the SQL used to list host ids the caller may read.
 
     Uses the same group filter as the full host inventory query, without the
     profile joins or the version filters. No caller supplied value is
     interpolated into the SQL; org_id and host_groups are bound parameters.
     """
-    return _HOST_UUIDS_QUERY + _host_groups_filter(host_groups) + _HOST_UUIDS_ORDER
+    return _HOST_UUIDS_QUERY + _host_groups_filter(host_groups) + _tags_filter(tags) + _HOST_UUIDS_ORDER
 
 
 class _DatabaseErrorTrace(Exception):
@@ -539,6 +583,39 @@ def log_database_error(message: str) -> None:
     )
 
 
+async def get_scope_tags(
+    tags: t.Annotated[
+        list[str] | None,
+        Query(
+            description=(
+                "Limit results to hosts carrying one of these tags, as "
+                "namespace/key=value. A host matching any one of them is "
+                "included. Set by the Satellite API forwarder on-premise to "
+                "scope a caller to the hosts they may see; not used on a "
+                "hosted deployment, where RBAC does that."
+            ),
+        ),
+    ] = None,
+) -> list[str]:
+    """Parse the caller's scope tags into bound jsonb containment operands.
+
+    A malformed tag is a 400 rather than a silently ignored parameter. This is
+    an authorization filter: dropping one it could not parse would widen the
+    result set to the whole organization, which is the failure this exists to
+    prevent.
+
+    No tags is not an error. The parameter is absent on hosted deployments,
+    where RBAC and host groups already restrict the read.
+    """
+    if not tags:
+        return []
+
+    try:
+        return nested_tags(parse_tags(tags))
+    except InvalidTagError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from None
+
+
 def host_inventory_query(include_packages: bool = True) -> t.Callable[..., AsyncGenerator[AsyncResult[t.Any]]]:
     """Build a FastAPI dependency that reads this org's hosts.
 
@@ -560,6 +637,7 @@ def host_inventory_query(include_packages: bool = True) -> t.Callable[..., Async
         session: t.Annotated[AsyncSession, Depends(get_db)],
         settings: t.Annotated[Settings, Depends(Settings.create)],
         host_groups: t.Annotated[set[str | None], Depends(get_allowed_host_groups)],
+        scope_tags: t.Annotated[list[str], Depends(get_scope_tags)],
         major: MajorVersion | None = None,
         minor: MinorVersion | None = None,
     ) -> AsyncGenerator[AsyncResult[t.Any]]:
@@ -586,6 +664,7 @@ def host_inventory_query(include_packages: bool = True) -> t.Callable[..., Async
             minor=minor,
             host_groups=host_groups,
             include_packages=include_packages,
+            tags=scope_tags,
         )
 
         # Reading this org's hosts is access to Red Hat Restricted (+PII) data,
@@ -599,6 +678,7 @@ def host_inventory_query(include_packages: bool = True) -> t.Callable[..., Async
             "os_minor": minor,
             "scope": "unrestricted" if not host_groups else "host_groups",
             "host_group_count": len(host_groups),
+            "scope_tag_count": len(scope_tags),
             "includes_packages": include_packages,
         }
 
@@ -621,6 +701,7 @@ def host_inventory_query(include_packages: bool = True) -> t.Callable[..., Async
                     "major": str(major),
                     "minor": str(minor),
                     "host_groups": list(host_groups),
+                    "tags": list(scope_tags),
                 },
             )
             opened = True
@@ -660,6 +741,7 @@ async def query_host_inventory_by_ids(
     host_groups: t.Collection[str | None],
     host_ids: t.Collection[UUID],
     include_packages: bool = True,
+    tags: t.Collection[str] = (),
 ) -> AsyncResult[t.Any]:
     """Read inventory rows for these host ids, still limited to permitted groups.
 
@@ -682,6 +764,7 @@ async def query_host_inventory_by_ids(
         host_groups=host_groups,
         host_ids=unique_host_ids,
         include_packages=include_packages,
+        tags=tags,
     )
     statement = text(textwrap.dedent(query)).bindparams(bindparam("host_ids", type_=ARRAY(PG_UUID(as_uuid=True))))
 
@@ -694,6 +777,7 @@ async def query_host_inventory_by_ids(
                 "minor": None,
                 "host_groups": list(host_groups),
                 "host_ids": unique_host_ids,
+                "tags": list(tags),
             },
         )
     except (DBAPIError, SQLAlchemyError):
@@ -706,6 +790,7 @@ async def query_accessible_host_uuids(
     session: t.Annotated[AsyncSession, Depends(get_db)],
     settings: t.Annotated[Settings, Depends(Settings.create)],
     host_groups: t.Annotated[set[str | None], Depends(get_allowed_host_groups)],
+    scope_tags: t.Annotated[list[str], Depends(get_scope_tags)],
 ) -> AsyncGenerator[AsyncResult[t.Any]]:
     """List host ids from the Hosts database that this caller may read.
 
@@ -722,7 +807,7 @@ async def query_accessible_host_uuids(
         # header so a request without one still returns hosts.
         org_id = "1234"
 
-    query = _build_host_uuids_query(host_groups)
+    query = _build_host_uuids_query(host_groups, scope_tags)
 
     try:
         result = await session.stream(
@@ -730,6 +815,7 @@ async def query_accessible_host_uuids(
             params={
                 "org_id": org_id,
                 "host_groups": list(host_groups),
+                "tags": list(scope_tags),
             },
         )
         yield result
@@ -966,6 +1052,7 @@ async def query_rhel_systems(
     host_groups: set[str | None],
     major: int,
     minor: int,
+    tags: t.Collection[str] = (),
     lifecycle_type: LifecycleType = LifecycleType.mainline,
     offset: int = 0,
     limit: int = 10,
@@ -996,6 +1083,10 @@ async def query_rhel_systems(
         else:
             host_groups_filter = f"AND {grouped_query}"
 
+    # Same scope tag filter as the other host reads. _tags_filter already
+    # carries its own leading AND. See _TAGS_FILTER.
+    tags_filter = _tags_filter(tags)
+
     search_filter = ""
     if search:
         search_filter = "AND h.display_name ILIKE :search_pattern"
@@ -1024,6 +1115,7 @@ async def query_rhel_systems(
           AND {version_match}
           AND {lifecycle_filter}
           {host_groups_filter}
+          {tags_filter}
           {search_filter}
     """
 
@@ -1057,6 +1149,7 @@ async def query_rhel_systems(
         "major": str(major),
         "minor": str(minor),
         "host_groups": list(host_groups),
+        "tags": list(tags),
         "limit": limit,
         "offset": offset,
         **lifecycle_params,
@@ -1077,6 +1170,7 @@ async def query_rhel_systems(
         "lifecycle_type": lifecycle_type.value,
         "scope": "unrestricted" if not host_groups else "host_groups",
         "host_group_count": len(host_groups),
+        "scope_tag_count": len(tags),
         "searched": search is not None,
     }
 

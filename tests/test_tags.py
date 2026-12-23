@@ -1,13 +1,18 @@
 import json
 
+from unittest.mock import patch
+
 import pytest
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from roadmap.common import _build_host_inventory_query
 from roadmap.common import _build_host_uuids_query
 from roadmap.common import _tags_filter
+from roadmap.common import get_allowed_host_groups
 from roadmap.common import get_scope_tags
+from roadmap.config import Settings
 from roadmap.tags import InvalidTagError
 from roadmap.tags import MAX_COMPONENT_LENGTH
 from roadmap.tags import nested_tags
@@ -74,20 +79,75 @@ class TestParsing:
 class TestDependency:
     async def test_no_tags_is_not_an_error(self):
         """Hosted deployments send no tags; RBAC has already scoped the read."""
-        assert await get_scope_tags(None) == []
-        assert await get_scope_tags([]) == []
+        hosted = Settings(iop_enabled=False)
+
+        assert await get_scope_tags(hosted, None) == []
+        assert await get_scope_tags(hosted, []) == []
 
     async def test_tags_are_returned_ready_to_bind(self):
-        assert await get_scope_tags([SAT_IAM_TAG]) == nested_tags(parse_tags([SAT_IAM_TAG]))
+        bound = await get_scope_tags(Settings(), [SAT_IAM_TAG])
+
+        assert bound == nested_tags(parse_tags([SAT_IAM_TAG]))
 
     async def test_a_malformed_tag_is_a_400_not_a_dropped_filter(self):
         """The filter is an authorization boundary. Ignoring a tag that failed
         to parse would widen the result set to the whole organization, which
         is the one failure this must never do quietly."""
         with pytest.raises(HTTPException) as exc_info:
-            await get_scope_tags([f"ns/key={'x' * 300}"])
+            await get_scope_tags(Settings(), [f"ns/key={'x' * 300}"])
 
         assert exc_info.value.status_code == 400
+
+    async def test_an_untagged_on_premise_read_is_recorded(self):
+        """Org-only scoping is the agreed model, but it is also what a
+        forwarder that has stopped sending tags looks like. An operator needs
+        to be able to tell the two apart."""
+        with patch("roadmap.common.log_audit_event") as log_audit:
+            assert await get_scope_tags(Settings(iop_enabled=True), None) == []
+
+        assert log_audit.call_count == 1
+        assert log_audit.call_args.kwargs["authz_backend"] == "iop"
+        assert log_audit.call_args.kwargs["level"] == "warning"
+
+    async def test_a_tagged_on_premise_read_is_not_warned_about(self):
+        with patch("roadmap.common.log_audit_event") as log_audit:
+            await get_scope_tags(Settings(iop_enabled=True), [SAT_IAM_TAG])
+
+        log_audit.assert_not_called()
+
+
+class TestOnPremiseAuthorization:
+    async def test_it_does_not_call_rbac(self):
+        """There is no RBAC service on-premise. Calling one is the bug this
+        mode exists to remove, and it is what made /relevant/ answer 403."""
+        with patch("roadmap.common.query_rbac") as query_rbac:
+            groups = await get_allowed_host_groups(Settings(iop_enabled=True), None)
+
+        query_rbac.assert_not_called()
+        assert groups == set()
+
+    async def test_it_does_not_call_kessel(self):
+        with patch("roadmap.common._allowed_host_groups_kessel") as kessel:
+            await get_allowed_host_groups(Settings(iop_enabled=True), None)
+
+        kessel.assert_not_called()
+
+    async def test_rbac_is_still_used_when_it_is_off(self):
+        """The default path must be untouched. This is the hosted deployment."""
+        with patch("roadmap.common.query_rbac", return_value=[]) as query_rbac:
+            with pytest.raises(HTTPException):
+                await get_allowed_host_groups(Settings(iop_enabled=False), None)
+
+        query_rbac.assert_called_once()
+
+    def test_two_authorization_sources_are_rejected(self):
+        """Choosing one silently would mean the deployment believes it is
+        enforcing something it is not."""
+        with pytest.raises(ValidationError, match="mutually exclusive"):
+            Settings(iop_enabled=True, kessel_enabled=True)
+
+    def test_it_is_off_by_default(self):
+        assert Settings().iop_enabled is False
 
 
 class TestQueryBuilding:
